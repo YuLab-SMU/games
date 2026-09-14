@@ -920,11 +920,11 @@ body { padding: 20px; }
   const DEFAULT_TARGET = 5;
   const PET_STAGES = [
     { sprite: 'momo', name: '桃桃球', desc: '刚出壳，最喜欢吃新学会的汉字。', need: 0 },
-    { sprite: 'doudou', name: '豆豆兽', desc: '开始对熟悉的字有反应了，答对会开心晃耳朵。', need: 4 },
-    { sprite: 'tuantuan', name: '团团兽', desc: '已经会主动把错题拖回复习池。', need: 8 },
-    { sprite: 'yaya', name: '芽芽龙', desc: '主题图鉴越满，它越爱炫耀自己的小翅膀。', need: 14 },
-    { sprite: 'huohuo', name: '火火灵', desc: '连对时会特别兴奋，学习节奏也跟着起来。', need: 22 },
-    { sprite: 'xingxing', name: '星星王', desc: '这是汉字小怪兽里的毕业气质了。', need: 32 }
+    { sprite: 'doudou', name: '豆豆兽', desc: '开始对熟悉的字有反应了，答对会开心晃耳朵。', need: 12 },
+    { sprite: 'tuantuan', name: '团团兽', desc: '已经会主动把错题拖回复习池。', need: 30 },
+    { sprite: 'yaya', name: '芽芽龙', desc: '主题图鉴越满，它越爱炫耀自己的小翅膀。', need: 70 },
+    { sprite: 'huohuo', name: '火火灵', desc: '连对时会特别兴奋，学习节奏也跟着起来。', need: 140 },
+    { sprite: 'xingxing', name: '星星王', desc: '这是汉字小怪兽里的毕业气质了。', need: 260 }
   ];
 
   const SPRITES = [
@@ -947,6 +947,7 @@ body { padding: 20px; }
     { key: 'huahua', label: '花花' },
     { key: 'guoguo', label: '果果' }
   ];
+  const SPRITE_UNLOCK_NEEDS = [0, 8, 18, 32, 48, 68, 92, 120, 152, 188, 228, 272, 320, 372, 428, 488, 552, 620];
 
   const CURATED_HANZI_BANK = [
     { char: '猫', pinyin: 'mao1', meaning: '小猫', emoji: '🐱', word: '猫咪', theme: '动物' },
@@ -1815,13 +1816,14 @@ body { padding: 20px; }
     els.collectionGrid.innerHTML = '';
     const unlocked = masteredCount();
     SPRITES.forEach((sprite, index) => {
-      const need = index * 2;
+      const need = SPRITE_UNLOCK_NEEDS[index] || 0;
+      const remain = Math.max(0, need - unlocked);
       const card = document.createElement('div');
       card.className = 'sprite-card' + (unlocked >= need ? '' : ' locked');
       card.innerHTML = `
         <img src="${spritePath(sprite.key)}" alt="${sprite.label}">
         <div class="sprite-name">${sprite.label}</div>
-        <div class="sprite-rule">${unlocked >= need ? '已解锁' : `掌握 ${need} 字解锁`}</div>
+        <div class="sprite-rule">${unlocked >= need ? `已解锁 · ${need} 字里程碑` : `掌握 ${need} 字解锁，还差 ${remain} 字`}</div>
       `;
       els.collectionGrid.appendChild(card);
     });
