@@ -120,6 +120,26 @@ header p {
   color: rgba(255,255,255,0.6);
 }
 
+/* 最近玩过 / 随机 */
+.recent-bar {
+  position: relative; z-index: 1;
+  display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; align-items: center;
+  width: 90%; max-width: 800px; padding: 0 20px 4px;
+}
+.recent-bar .chip, .recent-bar .random-btn {
+  font-size: 0.75rem; font-weight: 700; text-decoration: none; color: rgba(240,232,255,0.8);
+  padding: 6px 14px; border-radius: 999px; cursor: pointer;
+  background: rgba(255,255,255,0.07); border: 1px solid rgba(255,255,255,0.16);
+  transition: all 0.2s ease;
+}
+.recent-bar .chip:hover, .recent-bar .random-btn:hover {
+  background: rgba(255,255,255,0.16); color: #fff; transform: translateY(-2px);
+}
+.recent-bar .label { font-size: 0.72rem; color: rgba(240,232,255,0.4); }
+.recent-bar .random-btn {
+  background: linear-gradient(135deg, #6C63FF, #4834D4); border-color: transparent; color: #fff;
+}
+
 /* Responsive */
 @media (max-width: 700px) {
   header { padding: 40px 16px 20px; }
@@ -136,6 +156,8 @@ header p {
   <h1>🎮 游戏中心</h1>
   <p>纯单文件 HTML，打开即玩</p>
 </header>
+
+<div class="recent-bar" id="recent-bar"></div>
 
 <div class="games">
   <a class="game-card" href="hanzi-monster/index.html">
@@ -223,6 +245,68 @@ header p {
     </div>
   </a>
 </div>
+
+<script>
+(() => {
+  'use strict';
+  // 记住玩过的游戏（纯本地），并在顶部给出"接着玩"和"随机来一局"
+  const KEY = 'games-recent-v1';
+  const cards = [...document.querySelectorAll('.game-card')];
+  const metaOf = a => ({
+    href: a.getAttribute('href'),
+    name: a.querySelector('h2').textContent.trim(),
+    icon: a.querySelector('.game-icon').textContent.trim(),
+  });
+
+  const safeRead = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch (e) { return []; } };
+  const safeWrite = v => { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch (e) {} };
+
+  function remember(m) {
+    const list = safeRead().filter(x => x.href !== m.href);
+    list.unshift({ ...m, ts: Date.now() });
+    safeWrite(list.slice(0, 4));
+  }
+
+  function renderRecent() {
+    const bar = document.getElementById('recent-bar');
+    if (!bar) return;
+    const list = safeRead()
+      .filter(x => cards.some(a => a.getAttribute('href') === x.href))   // 丢弃已下线的游戏
+      .slice(0, 3);
+    bar.innerHTML = '';
+    if (list.length) {
+      const label = document.createElement('span');
+      label.className = 'label';
+      label.textContent = '继续玩：';
+      bar.appendChild(label);
+      for (const item of list) {
+        const chip = document.createElement('a');
+        chip.className = 'chip';
+        chip.href = item.href;
+        chip.textContent = item.icon + ' ' + item.name;
+        bar.appendChild(chip);
+      }
+    }
+    const btn = document.createElement('button');
+    btn.className = 'random-btn';
+    btn.textContent = '🎲 随机来一局';
+    btn.addEventListener('click', () => {
+      const pick = cards[Math.floor(Math.random() * cards.length)];
+      const m = metaOf(pick);
+      remember(m);
+      location.href = m.href;
+    });
+    bar.appendChild(btn);
+  }
+
+  cards.forEach(a => {
+    const m = metaOf(a);
+    a.addEventListener('click', () => remember(m));
+  });
+
+  renderRecent();
+})();
+</script>
 
 </body>
 </html>

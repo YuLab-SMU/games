@@ -465,6 +465,9 @@ html, body {
       <button class="btn btn-secondary" style="font-size:0.8rem;" onclick="showHelp()">📖 怎么玩</button>
       <button class="btn btn-secondary" style="font-size:0.8rem;" onclick="showOverlay('settings-overlay')">⚙ 设置</button>
     </div>
+    <div style="margin-top:10px;">
+      <a href="../index.html" style="font-size:0.75rem;color:#8a8ab0;text-decoration:none;">← 返回游戏中心</a>
+    </div>
   </div>
 </div>
 
@@ -2643,19 +2646,21 @@ function updateAI(dt) {
     const aiSpeed = getAISpeed(ai.level);
     const b = ai.behavior || 'wander';
 
-    // 龙吸水：把周围角色漩涡式吸向玩家
+    // 龙吸水：把周围角色径直吸向玩家（漩涡只在背景做视觉，角色走直线，不绕圈）
     if (state.dragonSuckMode && player) {
       ai.wanderTimer -= dt;
       ai.dashCooldown -= dt;
       const dx = player.x - ai.x, dy = player.y - ai.y;
       const d = Math.hypot(dx, dy) || 1;
       const nx = dx / d, ny = dy / d;
-      // 越近吸力越强 + 切向旋转，形成漩涡
-      const pull = 900 + 1200 * (1 - Math.min(1, d / 500));
-      ai.vx += (nx * pull - ny * 520) * dt;
-      ai.vy += (ny * pull + nx * 520) * dt;
+      // 远的略快、近的也不减速，保证一定被吸到嘴里
+      const pull = 700 + 500 * Math.min(1, d / 600);
+      // 直接把速度对齐到"朝向玩家"，不加切向分量 —— 直冲，不绕圈
+      const blend = Math.min(1, dt * 14);
+      ai.vx += (nx * pull - ai.vx) * blend;
+      ai.vy += (ny * pull - ai.vy) * blend;
       const sp = Math.hypot(ai.vx, ai.vy);
-      const maxSp = aiSpeed * 3.5;
+      const maxSp = Math.max(pull, aiSpeed * 3);
       if (sp > maxSp) { ai.vx = ai.vx / sp * maxSp; ai.vy = ai.vy / sp * maxSp; }
       ai.x += ai.vx * dt;
       ai.y += ai.vy * dt;
@@ -4855,6 +4860,30 @@ function drawEggyCharacter(cx, cy, char, bob) {
 }
 
 // --- Draw character using real image sprite or the procedural second-stage roster ---
+// 主题 -> { set: 图片集, draw: 手绘兜底绘制函数 }
+// 以前每个主题都在 drawCharacter 里复制一段 8 行的 drawImage，加主题要复制一遍；
+// 现在新增主题只要往这张表里加一行。
+const THEME_RENDERERS = {
+  brainrot:   { set: () => BRAINROT_IMAGE_SETS,   draw: drawBrainrotCharacter },
+  minecraft:  { set: () => MINECRAFT_IMAGE_SETS,  draw: drawMinecraftCharacter },
+  kun:        { set: () => KUN_IMAGE_SETS,        draw: drawKunCharacter },
+  dragon:     { set: () => DRAGON_IMAGE_SETS,     draw: drawDragonCharacter },
+  ultraman:   { set: () => ULTRAMAN_IMAGE_SETS,   draw: drawUltramanCharacter },
+  saintseiya: { set: () => SAINTSEIYA_IMAGE_SETS, draw: drawSaintseiyaCharacter },
+  ninja:      { set: () => NINJA_IMAGE_SETS,      draw: drawNinjaCharacter },
+  fruit:      { set: () => FRUIT_IMAGE_SETS,      draw: drawFruitCharacter },
+  eggy:       { set: () => EGGY_IMAGE_SETS,       draw: drawEggyCharacter },
+};
+
+// 按原始宽高比缩放后居中绘制
+function drawImageFit(im, cx, cy, scale) {
+  const aspect = im.naturalWidth / im.naturalHeight;
+  let dw, dh;
+  if (aspect >= 1) { dw = scale; dh = dw / aspect; }
+  else { dh = scale; dw = dh * aspect; }
+  ctx.drawImage(im, cx - dw / 2, cy - dh / 2, dw, dh);
+}
+
 function drawCharacter(cx, cy, char, isPlayer) {
   const s = char.size;
   const bob = Math.sin(char.bobPhase) * (isPlayer ? 2 : 1.5);
@@ -4882,16 +4911,9 @@ function drawCharacter(cx, cy, char, isPlayer) {
   
   // Draw image sprite
   const imgScale = s * 3.2;
-  const inBrainrot = state.gameMode === 'brainrot';
-  const inMinecraft = state.gameMode === 'minecraft';
-  const inKun = state.gameMode === 'kun';
-  const inDragon = state.gameMode === 'dragon';
-  const inUltraman = state.gameMode === 'ultraman';
-  const inSaintseiya = state.gameMode === 'saintseiya';
-  const inNinja = state.gameMode === 'ninja';
-  const inFruit = state.gameMode === 'fruit';
-  const inEggy = state.gameMode === 'eggy';
-  const img = (!inBrainrot && !inMinecraft && !inKun && !inDragon && !inUltraman && !inSaintseiya && !inNinja && !inFruit && !inEggy) ? (CHAR_IMAGE_SETS[state.skin]?.[char.level] || CHAR_IMAGE_SETS.classic[char.level]) : null;
+  // 主题渲染表：新增主题只要加一行，不用再复制一段 drawImage
+  const theme = THEME_RENDERERS[state.gameMode];
+  const img = theme ? null : (CHAR_IMAGE_SETS[state.skin]?.[char.level] || CHAR_IMAGE_SETS.classic[char.level]);
   ctx.fillStyle = 'rgba(0,0,0,0.22)';
   ctx.beginPath();
   ctx.ellipse(cx, cy + s * 0.95 + bob, s * 0.72, s * 0.26, 0, 0, Math.PI * 2);
@@ -4908,160 +4930,23 @@ function drawCharacter(cx, cy, char, isPlayer) {
     ctx.arc(cx, cy + bob, s * (isPlayer ? 1.02 : 0.98), 0, Math.PI * 2);
     ctx.fill();
   }
-  if (inBrainrot) {
+  // 角色本体：主题皮肤走「图片集 + 手绘兜底」，经典主题走 CHAR_IMAGE_SETS
+  if (theme) {
     if (state.skin === 'refreshed') {
-      // 焕新：直接用程序化手绘版本，与经典精致大图形成明显风格区分
-      // 手绘内容比大图小约 40%，放大绘制以匹配视觉尺寸
-      drawBrainrotCharacter(cx, cy, { ...char, size: char.size * 1.55 }, bob);
+      // 焕新：手绘版本内容比经典大图小约 40%，放大绘制以匹配视觉尺寸
+      theme.draw(cx, cy, { ...char, size: char.size * 1.55 }, bob);
     } else {
-      const brImg = BRAINROT_IMAGE_SETS.classic[char.role];
-      if (brImg && brImg.complete && brImg.naturalWidth > 0) {
-        const aspect = brImg.naturalWidth / brImg.naturalHeight;
-        let dw, dh;
-        if (aspect >= 1) { dw = imgScale; dh = dw / aspect; }
-        else { dh = imgScale; dw = dh * aspect; }
-        ctx.drawImage(brImg, cx - dw/2, cy - dh/2 + bob, dw, dh);
-      } else {
-        drawBrainrotCharacter(cx, cy, char, bob);
-      }
-    }
-  } else if (inMinecraft) {
-    if (state.skin === 'refreshed') {
-      // 焕新：方块手绘版（经典大图与手绘方块风格差异明显）
-      drawMinecraftCharacter(cx, cy, { ...char, size: char.size * 1.55 }, bob);
-    } else {
-      const mcImg = MINECRAFT_IMAGE_SETS.classic[char.role];
-      if (mcImg && mcImg.complete && mcImg.naturalWidth > 0) {
-        const aspect = mcImg.naturalWidth / mcImg.naturalHeight;
-        let dw, dh;
-        if (aspect >= 1) { dw = imgScale; dh = dw / aspect; }
-        else { dh = imgScale; dw = dh * aspect; }
-        ctx.drawImage(mcImg, cx - dw/2, cy - dh/2 + bob, dw, dh);
-      } else {
-        drawMinecraftCharacter(cx, cy, char, bob);
-      }
-    }
-  } else if (inKun) {
-    if (state.skin === 'refreshed') {
-      // 焕新：深海手绘版（与经典像素大图风格区分明显）
-      drawKunCharacter(cx, cy, { ...char, size: char.size * 1.55 }, bob);
-    } else {
-      const kunImg = KUN_IMAGE_SETS.classic[char.role];
-      if (kunImg && kunImg.complete && kunImg.naturalWidth > 0) {
-        const aspect = kunImg.naturalWidth / kunImg.naturalHeight;
-        let dw, dh;
-        if (aspect >= 1) { dw = imgScale; dh = dw / aspect; }
-        else { dh = imgScale; dw = dh * aspect; }
-        ctx.drawImage(kunImg, cx - dw/2, cy - dh/2 + bob, dw, dh);
-      } else {
-        drawKunCharacter(cx, cy, char, bob);
-      }
-    }
-  } else if (inDragon) {
-    if (state.skin === 'refreshed') {
-      // 焕新：云海手绘版（与经典像素大图风格区分明显）
-      drawDragonCharacter(cx, cy, { ...char, size: char.size * 1.55 }, bob);
-    } else {
-      const drgImg = DRAGON_IMAGE_SETS.classic[char.role];
-      if (drgImg && drgImg.complete && drgImg.naturalWidth > 0) {
-        const aspect = drgImg.naturalWidth / drgImg.naturalHeight;
-        let dw, dh;
-        if (aspect >= 1) { dw = imgScale; dh = dw / aspect; }
-        else { dh = imgScale; dw = dh * aspect; }
-        ctx.drawImage(drgImg, cx - dw/2, cy - dh/2 + bob, dw, dh);
-      } else {
-        drawDragonCharacter(cx, cy, char, bob);
-      }
-    }
-  } else if (inUltraman) {
-    if (state.skin === 'refreshed') {
-      drawUltramanCharacter(cx, cy, { ...char, size: char.size * 1.55 }, bob);
-    } else {
-      const umImg = ULTRAMAN_IMAGE_SETS.classic[char.role];
-      if (umImg && umImg.complete && umImg.naturalWidth > 0) {
-        const aspect = umImg.naturalWidth / umImg.naturalHeight;
-        let dw, dh;
-        if (aspect >= 1) { dw = imgScale; dh = dw / aspect; }
-        else { dh = imgScale; dw = dh * aspect; }
-        ctx.drawImage(umImg, cx - dw/2, cy - dh/2 + bob, dw, dh);
-      } else {
-        drawUltramanCharacter(cx, cy, char, bob);
-      }
-    }
-  } else if (inSaintseiya) {
-    if (state.skin === 'refreshed') {
-      drawSaintseiyaCharacter(cx, cy, { ...char, size: char.size * 1.55 }, bob);
-    } else {
-      const ssImg = SAINTSEIYA_IMAGE_SETS.classic[char.role];
-      if (ssImg && ssImg.complete && ssImg.naturalWidth > 0) {
-        const aspect = ssImg.naturalWidth / ssImg.naturalHeight;
-        let dw, dh;
-        if (aspect >= 1) { dw = imgScale; dh = dw / aspect; }
-        else { dh = imgScale; dw = dh * aspect; }
-        ctx.drawImage(ssImg, cx - dw/2, cy - dh/2 + bob, dw, dh);
-      } else {
-        drawSaintseiyaCharacter(cx, cy, char, bob);
-      }
-    }
-  } else if (inNinja) {
-    if (state.skin === 'refreshed') {
-      drawNinjaCharacter(cx, cy, { ...char, size: char.size * 1.55 }, bob);
-    } else {
-      const njImg = NINJA_IMAGE_SETS.classic[char.role];
-      if (njImg && njImg.complete && njImg.naturalWidth > 0) {
-        const aspect = njImg.naturalWidth / njImg.naturalHeight;
-        let dw, dh;
-        if (aspect >= 1) { dw = imgScale; dh = dw / aspect; }
-        else { dh = imgScale; dw = dh * aspect; }
-        ctx.drawImage(njImg, cx - dw/2, cy - dh/2 + bob, dw, dh);
-      } else {
-        drawNinjaCharacter(cx, cy, char, bob);
-      }
-    }
-  } else if (inFruit) {
-    if (state.skin === 'refreshed') {
-      // 焕新：果园手绘版（与经典大图风格区分明显）
-      drawFruitCharacter(cx, cy, { ...char, size: char.size * 1.55 }, bob);
-    } else {
-      const frImg = FRUIT_IMAGE_SETS.classic[char.role];
-      if (frImg && frImg.complete && frImg.naturalWidth > 0) {
-        const aspect = frImg.naturalWidth / frImg.naturalHeight;
-        let dw, dh;
-        if (aspect >= 1) { dw = imgScale; dh = dw / aspect; }
-        else { dh = imgScale; dw = dh * aspect; }
-        ctx.drawImage(frImg, cx - dw/2, cy - dh/2 + bob, dw, dh);
-      } else {
-        drawFruitCharacter(cx, cy, char, bob);
-      }
-    }
-  } else if (inEggy) {
-    if (state.skin === 'refreshed') {
-      // 焕新：乐园手绘版（与经典大图风格区分明显）
-      drawEggyCharacter(cx, cy, { ...char, size: char.size * 1.55 }, bob);
-    } else {
-      const egImg = EGGY_IMAGE_SETS.classic[char.role];
-      if (egImg && egImg.complete && egImg.naturalWidth > 0) {
-        const aspect = egImg.naturalWidth / egImg.naturalHeight;
-        let dw, dh;
-        if (aspect >= 1) { dw = imgScale; dh = dw / aspect; }
-        else { dh = imgScale; dw = dh * aspect; }
-        ctx.drawImage(egImg, cx - dw/2, cy - dh/2 + bob, dw, dh);
-      } else {
-        drawEggyCharacter(cx, cy, char, bob);
-      }
+      const tImg = theme.set().classic[char.role];
+      if (tImg && tImg.complete && tImg.naturalWidth > 0) drawImageFit(tImg, cx, cy + bob, imgScale);
+      else theme.draw(cx, cy, char, bob);
     }
   } else if (img && img.complete && img.naturalWidth > 0) {
-    // Maintain original aspect ratio to prevent squashing
-    const aspect = img.naturalWidth / img.naturalHeight;
-    let dw, dh;
-    if (aspect >= 1) { dw = imgScale; dh = dw / aspect; }
-    else { dh = imgScale; dw = dh * aspect; }
-    ctx.drawImage(img, cx - dw/2, cy - dh/2 + bob, dw, dh);
+    // 保持原始宽高比，避免拉伸变形
+    drawImageFit(img, cx, cy + bob, imgScale);
   } else {
-    // Fallback: procedurally drawn sprite instead of a plain colored circle
+    // 兜底：程序化绘制的角色，而不是一个纯色圆
     drawSprunkiCharacter(cx, cy, char, bob);
   }
-  
   ctx.restore();
   
   // Name label

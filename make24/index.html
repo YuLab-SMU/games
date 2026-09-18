@@ -326,6 +326,16 @@ body {
   margin: 4px;
 }
 
+/* ============ Back to hub ============ */
+.back-home {
+  align-self: flex-start; margin: 10px 0 0 12px;
+  font-family: var(--font-main); font-size: 0.78rem; font-weight: bold;
+  text-decoration: none; color: #fff;
+  padding: 6px 14px; border-radius: 999px;
+  background: rgba(20,18,40,0.72); border: 1px solid rgba(255,255,255,0.2);
+}
+.back-home:hover { background: rgba(20,18,40,0.9); }
+
 /* ============ Responsive ============ */
 @media (max-width: 768px) {
   :root {
@@ -354,6 +364,7 @@ body {
 </style>
 </head>
 <body data-theme="fruit">
+<a class="back-home" href="../index.html">← 返回游戏中心</a>
 
 <!-- Header -->
 <div class="game-header">
@@ -390,6 +401,13 @@ body {
   <button class="setting-btn" data-setting="theme" data-value="space" onclick="setTheme('space')">🚀 太空</button>
   <button class="setting-btn" data-setting="theme" data-value="forest" onclick="setTheme('forest')">🐸 森林</button>
   <button class="setting-btn" onclick="showLeaderboard()">🏅 排行</button>
+</div>
+
+<!-- 难度：简单只用加减，挑战必须用除法 -->
+<div class="settings-bar" style="padding-top:0">
+  <button class="setting-btn" data-diff="easy" onclick="setDifficulty('easy')">🌱 简单</button>
+  <button class="setting-btn active" data-diff="normal" onclick="setDifficulty('normal')">🌿 标准</button>
+  <button class="setting-btn" data-diff="hard" onclick="setDifficulty('hard')">🔥 挑战</button>
 </div>
 
 <!-- Game Area -->
@@ -453,9 +471,14 @@ body {
 // ==================== AUDIO ====================
 const AudioCtx = window.AudioContext || window.webkitAudioContext;
 let audioCtx = null;
-function ensureAudio() { if (!audioCtx) audioCtx = new AudioCtx(); }
+// 某些环境（无音频设备 / 隐私模式）里 AudioContext 会构造失败，不能让它把输入流程打断
+function ensureAudio() {
+  if (audioCtx) return;
+  try { audioCtx = new AudioCtx(); } catch (e) { audioCtx = null; }
+}
 function playTone(freq, dur, type = 'sine', vol = 0.15) {
   ensureAudio();
+  if (!audioCtx) return;
   const o = audioCtx.createOscillator(), g = audioCtx.createGain();
   o.type = type; o.frequency.value = freq;
   g.gain.setValueAtTime(vol, audioCtx.currentTime);
@@ -490,31 +513,72 @@ const state = {
   survivalScore: 0, survivalQuestions: 0,
   // hint
   hintTargetIdx: null,
+  hintUsed: false,      // 本题是否用过提示（影响星级）
+  difficulty: 'normal', // easy | normal | hard
   // leaderboard: 一个会话只记一次，避免每答对一题就刷屏
   sessionSaved: false,
 };
 
 // ==================== SOLVER ====================
-function solve24(nums) {
+// ops 指定允许使用的运算符，如 '+-*/'（全部）/ '+-'（只要加减）/ '+-*'（不含除法）
+// 生成"挑战"题时要反复试同一个组合，加个记忆化，重复查询直接命中
+const solveCache = new Map();
+function solveWith(nums, ops) {
+  const key = ops + '|' + nums.map(n => Math.round(n * 10000)).sort((a, b) => a - b).join(',');
+  const hit = solveCache.get(key);
+  if (hit !== undefined) return hit;
+  const res = solveWithRaw(nums, ops);
+  solveCache.set(key, res);
+  return res;
+}
+function solveWithRaw(nums, ops) {
   if (nums.length === 1) return Math.abs(nums[0] - 24) < 0.0001;
   for (let i = 0; i < nums.length; i++) {
     for (let j = i + 1; j < nums.length; j++) {
       const a = nums[i], b = nums[j];
       const rest = nums.filter((_, k) => k !== i && k !== j);
-      const ops = [a + b, a - b, b - a, a * b,
-        ...(Math.abs(b) > 0.0001 ? [a / b] : []),
-        ...(Math.abs(a) > 0.0001 ? [b / a] : [])];
-      for (const r of ops) {
+      const cands = [];
+      if (ops.includes('+')) cands.push(a + b);
+      if (ops.includes('-')) { cands.push(a - b); cands.push(b - a); }
+      if (ops.includes('*')) cands.push(a * b);
+      if (ops.includes('/')) {
+        if (Math.abs(b) > 0.0001) cands.push(a / b);
+        if (Math.abs(a) > 0.0001) cands.push(b / a);
+      }
+      for (const r of cands) {
         if (!Number.isFinite(r)) continue;
         // 游戏规则：中间结果必须是整数（与 doCalculate 一致），否则该题在玩法上无解
         if (rest.length > 0 && Math.abs(r - Math.round(r)) > 0.0001) continue;
-        if (solve24([...rest, Math.round(r * 10000) / 10000])) return true;
+        if (solveWith([...rest, Math.round(r * 10000) / 10000], ops)) return true;
       }
     }
   }
   return false;
 }
-function hasSolution(nums) { return solve24(nums.map(Number)); }
+function hasSolution(nums) { return solveWith(nums.map(Number), '+-*/'); }
+
+// 难度：简单 = 只用加减就能解；标准 = 任意；挑战 = 加减乘都解不开，必须用除法
+const DIFFICULTY_RULE = { easy: '+-', normal: null, hard: '+-*' };
+function matchesDifficulty(nums) {
+  if (state.difficulty === 'easy') {
+    // 只用加减 ⇒ 结果 = 总和 - 2×(被减去的那些数)，用子集和先做一次廉价预筛
+    const sum = nums.reduce((a, b) => a + b, 0);
+    const need = sum - 24;
+    if (need < 0 || need % 2 !== 0) return false;
+    const half = need / 2;
+    let mask = 1;
+    for (const v of nums) mask |= mask << v;      // 位掩码子集和
+    if (!((mask >> half) & 1)) return false;
+    return solveWith(nums, '+-');                 // +- 能解 ⇒ 全集必然能解
+  }
+  // 挑战档：先用"不含除法"的求解器筛（多数题会被这一步直接否掉），
+  // 只有确实需要除法的候选才去跑一次完整求解，省掉大部分开销
+  if (state.difficulty === 'hard') {
+    if (solveWith(nums, '+-*')) return false;
+    return hasSolution(nums);
+  }
+  return hasSolution(nums);
+}
 
 function findHintMove(cards) {
   const n = cards.length;
@@ -532,7 +596,7 @@ function findHintMove(cards) {
         if (!Number.isFinite(r)) continue;
         if (Math.abs(r - Math.round(r)) > 0.0001 && rest.length > 0) continue;
         const nc = [...rest, Math.round(r * 10000) / 10000];
-        if ((nc.length === 1 && Math.abs(nc[0] - 24) < 0.0001) || (nc.length > 1 && solve24(nc))) {
+        if ((nc.length === 1 && Math.abs(nc[0] - 24) < 0.0001) || (nc.length > 1 && solveWith(nc, '+-*/'))) {
           return { i, j, op, result: Math.round(r * 10000) / 10000 };
         }
       }
@@ -542,10 +606,14 @@ function findHintMove(cards) {
 }
 
 function generateProblem() {
-  let n, t = 0;
-  do { n = Array.from({ length: 4 }, () => Math.floor(Math.random() * 10) + 1); t++; if (t > 1000) { n = [1, 2, 3, 4]; break; }
-  } while (!hasSolution(n));
-  return n;
+  // 先按难度抽；抽不到就退回"任意可解"，再不行用保底题，避免死循环
+  let fallback = null;
+  for (let t = 0; t < 800; t++) {
+    const cand = Array.from({ length: 4 }, () => Math.floor(Math.random() * 10) + 1);
+    if (matchesDifficulty(cand)) return cand;
+    if (!fallback && hasSolution(cand)) fallback = cand;
+  }
+  return fallback || [1, 2, 3, 4];
 }
 
 // ==================== EMOJIS ====================
@@ -687,7 +755,10 @@ function onWin() {
   state.combo++;
   if (state.combo > state.maxCombo) state.maxCombo = state.combo;
   const multiplier = state.combo >= 5 ? 5 : state.combo; // cap at 5x
-  const baseStars = state.steps.length === 3 ? 3 : 2;
+  // 原来这行是 steps.length === 3 ? 3 : 2 —— 4 张牌必定 3 步，等价于永远 3 星。
+  // 改成按用时和是否用过提示给 base：
+  const secs = state.timerSeconds;
+  const baseStars = (secs <= 15 && !state.hintUsed) ? 3 : (secs <= 40 && !state.hintUsed) ? 2 : 1;
   state.stars = baseStars * multiplier;
   state.totalStars += state.stars;
 
@@ -745,6 +816,7 @@ function showHint() {
   state.selectedOp = opInternal;
   state.phase = 'pick-second';
   state.hintTargetIdx = h.j;
+  state.hintUsed = true;
   render();
   // Show full calculation in step display
   const opSym = { '+': '+', '-': '−', '×': '×', '÷': '÷' }[h.op];
@@ -783,7 +855,16 @@ function resetGame() {
   }
   resetPhase(); resetTimer(); render();
 }
-function resetPhase() { state.phase = 'pick-first'; state.firstIdx = null; state.selectedOp = null; state.hintTargetIdx = null; }
+function resetPhase() { state.phase = 'pick-first'; state.firstIdx = null; state.selectedOp = null; state.hintTargetIdx = null; state.hintUsed = false; }
+
+// 难度切换：简单=只用加减、标准=任意、挑战=必须用除法
+function setDifficulty(d) {
+  if (!DIFFICULTY_RULE[d]) return;
+  state.difficulty = d;
+  document.querySelectorAll('[data-diff]').forEach(b => b.classList.toggle('active', b.dataset.diff === d));
+  sfxClick();
+  newProblem();
+}
 
 // ==================== GAME MODE ====================
 function setGameMode(mode) {
@@ -974,6 +1055,39 @@ function animateConfetti() {
 function animateResultCard() {
   setTimeout(() => document.querySelectorAll('.game-card').forEach(c => c.classList.add('merged')), 100);
 }
+
+// ==================== KEYBOARD ====================
+// 桌面端是主要场景，之前完全只能点：1-4 选卡、+ - * / 选运算符、退格撤销、H 提示、N 换题
+document.addEventListener('keydown', e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const k = e.key;
+  if (k >= '1' && k <= '4') {
+    const idx = Number(k) - 1;
+    if (idx < state.cards.length) onCardClick(idx);
+  } else if (k === '+' || k === '=') { onOperator('+'); }
+  else if (k === '-' || k === '_') { onOperator('-'); }
+  else if (k === '*' || k === 'x' || k === 'X') { onOperator('*'); }
+  else if (k === '/') { onOperator('/'); }
+  else if (k === 'Backspace') { e.preventDefault(); undo(); }
+  else if (k === 'h' || k === 'H') { showHint(); }
+  else if (k === 'n' || k === 'N') { newProblem(); }
+  else if (k === 'Escape') { hideLeaderboard(); }
+});
+
+// 切后台自动停表（生存模式倒计时也一样），回来再续
+let pausedByHide = false;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (state.timerInterval || state.survivalInterval) { pausedByHide = true; stopAllTimers(); }
+  } else if (pausedByHide) {
+    pausedByHide = false;
+    if (state.gameMode === 'survival') startSurvivalTimer();
+    // 普通模式续表，不重置已用时间
+    else if (!state.solved && !state.timerInterval) {
+      state.timerInterval = setInterval(() => { state.timerSeconds++; updateTimerDisplay(); }, 1000);
+    }
+  }
+});
 
 // ==================== INIT ====================
 function init() {

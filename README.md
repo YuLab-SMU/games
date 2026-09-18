@@ -1,4 +1,4 @@
-# � 小游戏合集
+# 🎮 小游戏合集
 
 纯单文件 HTML，打开即玩。
 
@@ -83,3 +83,9 @@ python -m http.server 8080
 ```
 
 或直接双击任意 `index.html`。
+
+## 依赖
+
+- `lib/matter.min.js`：合成 2048 的发射模式物理引擎。
+- `lib/three.min.js`：汉字小怪兽的 3D 宠物舞台，本地 vendor 的 three.js r160 UMD。
+  r160 之后官方移除了 `build/three.min.js`，**不要改回 CDN**，unpkg 上是 404。

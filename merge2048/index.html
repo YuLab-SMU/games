@@ -71,9 +71,29 @@ header h1 {
   display: block; font-size: 1.2rem; font-weight: 900; color: #fff;
 }
 
+/* 返回游戏中心 */
+.back-home {
+  align-self: flex-start; margin: 12px 0 0 12px;
+  font-size: 0.78rem; font-weight: 700; text-decoration: none; color: #fff;
+  padding: 6px 14px; border-radius: 999px;
+  background: rgba(20,18,40,0.72); border: 1px solid rgba(255,255,255,0.2);
+}
+.back-home:hover { background: rgba(20,18,40,0.9); }
+
 /* 发射模式：物理球 + 发射器 */
 #ball-layer {
   position: absolute; inset: 0; z-index: 2; overflow: hidden;
+}
+
+/* 危险线：球堆越过它就结束，之前完全不可见 */
+.danger-line {
+  position: absolute; left: 0; width: 100%; height: 0;
+  border-top: 2px dashed rgba(255,90,90,0.4);
+  pointer-events: none; z-index: 1;
+}
+.danger-line.hot {
+  border-top-color: rgba(255,60,60,0.95);
+  box-shadow: 0 0 14px rgba(255,60,60,0.55);
 }
 .ball {
   position: absolute; border-radius: 50%; overflow: hidden;
@@ -238,6 +258,7 @@ header h1 {
 </style>
 </head>
 <body>
+<a class="back-home" href="../index.html">← 返回游戏中心</a>
 
 <header>
   <h1>🧩 合成 2048</h1>
@@ -263,6 +284,7 @@ header h1 {
 <div class="ctrl-row">
   <button class="btn primary" onclick="newGame()">🔄 新游戏</button>
   <button class="btn" onclick="undoMove()">↩ 撤销</button>
+  <button class="btn" id="btn-sound" onclick="toggleSound()">🔊 音效</button>
 </div>
 
 <div id="gameover">
@@ -276,6 +298,41 @@ header h1 {
 
 <script src="../lib/matter.min.js"></script>
 <script>
+// ==================== AUDIO（可静音，默认开） ====================
+// localStorage 在隐私模式 / 部分 file:// 场景会抛错，统一走安全读写
+const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+
+let audioCtx = null;
+let muted = lsGet('merge2048_muted') === '1';
+function ensureAudio() {
+  if (!audioCtx) {
+    const C = window.AudioContext || window.webkitAudioContext;
+    if (C) audioCtx = new C();
+  }
+  if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
+}
+function beep(freq, dur, type = 'sine', vol = 0.06) {
+  if (muted || !audioCtx) return;
+  const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+  o.type = type; o.frequency.value = freq;
+  g.gain.setValueAtTime(vol, audioCtx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
+  o.connect(g).connect(audioCtx.destination);
+  o.start(); o.stop(audioCtx.currentTime + dur);
+}
+const sfxMove = () => { ensureAudio(); beep(200, 0.05, 'triangle', 0.04); };
+const sfxMerge = () => { ensureAudio(); beep(520 + Math.random() * 140, 0.12, 'square', 0.06); };
+const sfxLaunch = () => { ensureAudio(); beep(320, 0.08, 'sine', 0.05); };
+const sfxOver = () => { ensureAudio(); beep(150, 0.45, 'sawtooth', 0.07); };
+function toggleSound() {
+  muted = !muted;
+  lsSet('merge2048_muted', muted ? '1' : '0');
+  const b = document.getElementById('btn-sound');
+  if (b) b.textContent = muted ? '🔇 静音' : '🔊 音效';
+  if (!muted) { ensureAudio(); sfxMerge(); }
+}
+
 // ==================== LEVELS ====================
 const LEVELS = [
   { name: '学沫', tagline: '一吹就散', value: 2,    bg: '#6b6b80', fg: '#ccc' },
@@ -405,7 +462,7 @@ const BEST_KEYS = { classic: 'merge2048_best', launch: 'merge2048_best_launch' }
 let ROWS = 4, COLS = 4;
 let grid = [];
 let score = 0;
-let bestScore = parseInt(localStorage.getItem(BEST_KEYS[mode]) || '0');
+let bestScore = parseInt(lsGet(BEST_KEYS[mode]) || '0', 10) || 0;
 let gameOver = false;
 let won = false;
 let history = [];
@@ -446,7 +503,7 @@ function switchMode(m) {
   mode = m;
   document.getElementById('tab-classic').classList.toggle('active', m === 'classic');
   document.getElementById('tab-launch').classList.toggle('active', m === 'launch');
-  bestScore = parseInt(localStorage.getItem(BEST_KEYS[mode]) || '0');
+  bestScore = parseInt(lsGet(BEST_KEYS[mode]) || '0', 10) || 0;
   setupBoard();
   if (mode === 'launch') initLaunchPhysics();
   else destroyLaunchPhysics();
@@ -459,10 +516,10 @@ function addRandom() {
   for (let r = 0; r < ROWS; r++)
     for (let c = 0; c < COLS; c++)
       if (grid[r][c] === 0) empties.push([r, c]);
-  if (empties.length === 0) return false;
+  if (empties.length === 0) return null;
   const [r, c] = empties[Math.floor(Math.random() * empties.length)];
   grid[r][c] = Math.random() < 0.9 ? 2 : 4;
-  return true;
+  return { r, c };   // 返回落点，方便给新方块加弹出动画
 }
 
 // 发射模式下一发：随机低级别（2/4/8/16），等级越低概率越高
@@ -474,58 +531,56 @@ function nextTileValue() {
   return 16;
 }
 
+// 每个输出格带 from（它来自哪几个输入格）与 merged，滑动动画靠这个还原方块身份
 function slide(row) {
-  let arr = row.filter(v => v !== 0);
-  let merged = [];
+  const items = [];
+  for (let i = 0; i < row.length; i++) if (row[i] !== 0) items.push({ v: row[i], from: [i] });
+  const out = [];
   let scoreGain = 0;
-  let mergePositions = [];
-  for (let i = 0; i < arr.length; i++) {
-    if (i + 1 < arr.length && arr[i] === arr[i + 1]) {
-      const newVal = arr[i] * 2;
-      merged.push(newVal);
+  for (let i = 0; i < items.length; i++) {
+    if (i + 1 < items.length && items[i].v === items[i + 1].v) {
+      const newVal = items[i].v * 2;
+      out.push({ v: newVal, from: [items[i].from[0], items[i + 1].from[0]], merged: true });
       scoreGain += newVal;
-      mergePositions.push(merged.length - 1);
       i++;
     } else {
-      merged.push(arr[i]);
+      out.push(items[i]);
     }
   }
-  while (merged.length < row.length) merged.push(0);
-  return { row: merged, score: scoreGain, merges: mergePositions };
+  while (out.length < row.length) out.push({ v: 0, from: [] });
+  return { row: out.map(o => o.v), score: scoreGain, meta: out };
 }
+
+// 每条线的取格顺序：下标 0 是最靠近"滑动方向墙"的那一格
+const LINES = {
+  left:  (i) => Array.from({ length: COLS }, (_, j) => [i, j]),
+  right: (i) => Array.from({ length: COLS }, (_, j) => [i, COLS - 1 - j]),
+  up:    (i) => Array.from({ length: ROWS }, (_, j) => [j, i]),
+  down:  (i) => Array.from({ length: ROWS }, (_, j) => [ROWS - 1 - j, i]),
+};
 
 function move(direction) {
   const oldGrid = grid.map(r => [...r]);
+  const lineOf = LINES[direction];
+  const lineCount = (direction === 'up' || direction === 'down') ? COLS : ROWS;
   let totalScore = 0;
-  const mergeInfo = [];
-  const rowCount = (direction === 'up' || direction === 'down') ? COLS : ROWS;
-  const lineLen = (direction === 'up' || direction === 'down') ? ROWS : COLS;
+  const movements = [];   // {fromR,fromC,toR,toC}
+  const mergeCells = [];  // 发生合并的落点
 
-  for (let i = 0; i < rowCount; i++) {
-    let raw;
-    if (direction === 'left')  raw = grid[i];
-    else if (direction === 'right') raw = [...grid[i]].reverse();
-    else if (direction === 'up')    raw = Array.from({ length: lineLen }, (_, j) => grid[j][i]);
-    else /* down */                 raw = Array.from({ length: lineLen }, (_, j) => grid[lineLen - 1 - j][i]);
-
-    const result = slide(raw);
+  for (let i = 0; i < lineCount; i++) {
+    const cells = lineOf(i);
+    const result = slide(cells.map(([r, c]) => grid[r][c]));
     totalScore += result.score;
-    const finalRow = result.row;
-
-    if (direction === 'left') {
-      for (let j = 0; j < COLS; j++) grid[i][j] = finalRow[j];
-      result.merges.forEach(mi => mergeInfo.push({ r: i, c: mi }));
-    } else if (direction === 'right') {
-      const rev = [...finalRow].reverse();
-      for (let j = 0; j < COLS; j++) grid[i][j] = rev[j];
-      result.merges.forEach(mi => mergeInfo.push({ r: i, c: COLS - 1 - mi }));
-    } else if (direction === 'up') {
-      for (let j = 0; j < ROWS; j++) grid[j][i] = finalRow[j];
-      result.merges.forEach(mi => mergeInfo.push({ r: mi, c: i }));
-    } else { // down
-      const rev = [...finalRow].reverse();
-      for (let j = 0; j < ROWS; j++) grid[j][i] = rev[j];
-      result.merges.forEach(mi => mergeInfo.push({ r: ROWS - 1 - mi, c: i }));
+    for (let j = 0; j < cells.length; j++) {
+      const meta = result.meta[j];
+      const [dr, dc] = cells[j];
+      grid[dr][dc] = meta.v;
+      if (!meta.v) continue;
+      for (const k of meta.from) {
+        const [sr, sc] = cells[k];
+        if (sr !== dr || sc !== dc) movements.push({ fromR: sr, fromC: sc, toR: dr, toC: dc });
+      }
+      if (meta.merged) mergeCells.push({ r: dr, c: dc });
     }
   }
 
@@ -536,15 +591,21 @@ function move(direction) {
   if (!changed) return;
 
   history.push({ grid: oldGrid.map(r => [...r]), score });
+  sfxMove();
 
   score += totalScore;
   if (score > bestScore) {
     bestScore = score;
-    localStorage.setItem(BEST_KEYS[mode], bestScore);
+    lsSet(BEST_KEYS[mode], bestScore);
   }
 
-  addRandom();
-  render(mergeInfo);
+  if (mode === 'classic') animateMove(movements, mergeCells);
+  const spawn = addRandom();
+  if (mode === 'classic' && spawn) {
+    const el = createTile(grid[spawn.r][spawn.c], spawn.r, spawn.c, 'new');
+    tileMap.set(tileKey(spawn.r, spawn.c), el);
+  }
+  if (mergeCells.length) sfxMerge();
   updateHUD();
   checkGameState();
 }
@@ -587,6 +648,7 @@ function checkGameState() {
   }
   if (dead) {
     gameOver = true;
+    sfxOver();
     document.getElementById('go-emoji').textContent = '💀';
     document.getElementById('go-title').textContent = mode === 'launch' ? '无处可落' : '无路可走';
     document.getElementById('go-sub').textContent = '得分：' + score;
@@ -626,6 +688,7 @@ function newGame() {
     updateNextPreview();
     dangerFrames = 0;
     if (physicsRaf) cancelAnimationFrame(physicsRaf);
+    physLast = 0;                                     // 重置 dt 基准，避免第一帧跳一大步
     physicsRaf = requestAnimationFrame(renderLoop);   // game over 后重启物理循环
   } else {
     addRandom();
@@ -679,71 +742,143 @@ function getTilePos(r, c) {
 }
 
 let tileEls = [];
+let tileMap = new Map();          // "r,c" -> 方块元素，滑动动画靠它保持方块身份
+
+function tileKey(r, c) { return r + ',' + c; }
+
+function placeTile(el, r, c) {
+  const pos = getTilePos(r, c);
+  const shrink = 0.92;
+  const marginX = pos.w * (1 - shrink) / 2;
+  const marginY = pos.h * (1 - shrink) / 2;
+  el.style.left = (pos.left + marginX) + 'px';
+  el.style.top = (pos.top + marginY) + 'px';
+  el.style.width = (pos.w * shrink) + 'px';
+  el.style.height = (pos.h * shrink) + 'px';
+}
+
+function setTileVisual(el, v) {
+  const lvIdx = valMap[v];
+  const lv = lvIdx !== undefined ? LEVELS[lvIdx] : null;
+  el.innerHTML = '';
+  el.style.background = '';
+  el.style.boxShadow = '';
+  el.style.color = '';
+  el.style.fontSize = '';
+
+  if (themeRoles) {
+    const src = imgSrcFor(v);
+    if (src) {
+      const im = document.createElement('img');
+      im.src = src;
+      im.className = 'tile-img';
+      el.appendChild(im);
+      return;
+    }
+  }
+  if (lv) {
+    el.style.background = lv.bg;
+    el.style.color = lv.fg;
+    if (lv.glow) el.style.boxShadow = '0 0 18px rgba(255,215,0,0.55)';
+    const name = document.createElement('span');
+    name.className = 'tile-name';
+    name.textContent = lv.name;
+    el.appendChild(name);
+    const lvEl = document.createElement('span');
+    lvEl.className = 'tile-lv';
+    lvEl.textContent = lv.value;
+    el.appendChild(lvEl);
+  } else {
+    el.style.background = '#333';
+    el.style.fontSize = '1.1rem';
+    el.textContent = v;
+  }
+}
+
+function createTile(v, r, c, extraClass) {
+  const el = document.createElement('div');
+  el.className = 'tile' + (extraClass ? ' ' + extraClass : '');
+  el.dataset.r = r;
+  el.dataset.c = c;
+  setTileVisual(el, v);
+  placeTile(el, r, c);
+  boardWrap.appendChild(el);
+  tileEls.push(el);
+  return el;
+}
+
+function dropTileEl(el) {
+  const i = tileEls.indexOf(el);
+  if (i >= 0) tileEls.splice(i, 1);
+  el.remove();
+}
+
+const SLIDE_MS = 120;   // 与 CSS 里 .tile 的 transition 时长保持一致
+
+// 按方块身份做位移 + 合并动画（不再整盘重建，避免"闪一下就换位置"）
+let pendingAnim = null;
+function flushPendingAnim() {
+  // 连着快速滑动时，先把上一次动画的收尾（换数值/删被吸收的方块）立刻结算，避免错位
+  if (!pendingAnim) return;
+  clearTimeout(pendingAnim.id);
+  const fn = pendingAnim.fn;
+  pendingAnim = null;
+  fn();
+}
+
+function animateMove(movements, mergeCells) {
+  flushPendingAnim();
+  const nextMap = new Map();
+  const absorbed = [];
+
+  for (const mv of movements) {
+    const el = tileMap.get(tileKey(mv.fromR, mv.fromC));
+    if (!el) continue;
+    tileMap.delete(tileKey(mv.fromR, mv.fromC));
+    const destKey = tileKey(mv.toR, mv.toC);
+    el.dataset.r = mv.toR;
+    el.dataset.c = mv.toC;
+    placeTile(el, mv.toR, mv.toC);
+    if (nextMap.has(destKey)) absorbed.push(el);   // 合并时被吃掉的那个
+    else nextMap.set(destKey, el);
+  }
+  for (const [k, el] of nextMap) tileMap.set(k, el);
+
+  const finish = () => {
+    absorbed.forEach(dropTileEl);
+    for (const { r, c } of mergeCells) {
+      const el = tileMap.get(tileKey(r, c));
+      if (!el) continue;
+      setTileVisual(el, grid[r][c]);
+      el.classList.remove('merged');
+      void el.offsetWidth;          // 强制回流，重新触发动画
+      el.classList.add('merged');
+    }
+  };
+  pendingAnim = { id: setTimeout(() => { pendingAnim = null; finish(); }, SLIDE_MS + 20), fn: finish };
+}
 
 function render(mergeInfo = []) {
   if (mode === 'launch') return;  // 发射模式由物理渲染循环负责
 
+  if (pendingAnim) { clearTimeout(pendingAnim.id); pendingAnim = null; }
   tileEls.forEach(el => el.remove());
   tileEls = [];
+  tileMap.clear();
   document.querySelectorAll('.float-tagline').forEach(el => el.remove());
   // 注意：不删除 .projectile。飞行/弹开中的发射物由 fire/bounceOff 自行回收，
   // 若在此删除会误删飞行途中的发射物（如 resize 触发 render），导致"发射丢失"。
-
-  const isAcademic = !themeRoles;
 
   for (let r = 0; r < ROWS; r++) {
     for (let c = 0; c < COLS; c++) {
       const v = grid[r][c];
       if (v === 0) continue;
-
-      const lvIdx = valMap[v];
-      const lv = lvIdx !== undefined ? LEVELS[lvIdx] : null;
-
-      const pos = getTilePos(r, c);
-      const tile = document.createElement('div');
-      tile.className = 'tile';
-      tile.dataset.r = r;
-      tile.dataset.c = c;
-      const shrink = 0.92;
-      const marginX = pos.w * (1 - shrink) / 2;
-      const marginY = pos.h * (1 - shrink) / 2;
-      tile.style.left = (pos.left + marginX) + 'px';
-      tile.style.top = (pos.top + marginY) + 'px';
-      tile.style.width = (pos.w * shrink) + 'px';
-      tile.style.height = (pos.h * shrink) + 'px';
-
-      if (isAcademic && lv) {
-        tile.style.background = lv.bg;
-        tile.style.color = lv.fg;
-        if (lv.glow) tile.style.boxShadow = '0 0 18px rgba(255,215,0,0.55)';
-        const name = document.createElement('span');
-        name.className = 'tile-name';
-        name.textContent = lv.name;
-        tile.appendChild(name);
-        const lvEl = document.createElement('span');
-        lvEl.className = 'tile-lv';
-        lvEl.textContent = lv.value;
-        tile.appendChild(lvEl);
-      } else if (lv) {
-        const src = imgSrcFor(v);
-        if (src) {
-          const im = document.createElement('img');
-          im.src = src;
-          im.className = 'tile-img';
-          tile.appendChild(im);
-        }
-      } else {
-        tile.style.background = '#333';
-        tile.textContent = v;
-      }
-
-      boardWrap.appendChild(tile);
-      tileEls.push(tile);
+      tileMap.set(tileKey(r, c), createTile(v, r, c));
     }
   }
 
   mergeInfo.forEach(m => {
-    const t = tileAt(m.r, m.c);
+    const t = tileMap.get(tileKey(m.r, m.c));
     if (t) t.classList.add('merged');
   });
 }
@@ -757,7 +892,23 @@ let arrowEl = null;       // 瞄准箭头
 let nextBallImg = null;   // 下一发球 img
 let physicsRaf = null;    // 渲染循环句柄
 let dangerFrames = 0;     // 球持续停留在顶部危险区的帧数（避免瞬时误判）
+let dangerEl = null;      // 危险线 DOM
+let walls = [];           // 静态边界（地面 + 左右墙），resize 后要重建
+let physLast = 0;         // 上一帧时间戳（按真实 dt 推进物理，高刷屏不再加速）
 const DANGER_LINE = 70;   // 球堆越过此高度即结束（px，相对 board 顶部）
+
+// 按当前 board 尺寸重建边界：以前只在 init 时建一次，缩放窗口后墙就错位了
+function rebuildWalls() {
+  if (!engine) return;
+  const W = boardWrap.clientWidth, H = boardWrap.clientHeight, thick = 80;
+  if (walls.length) Matter.Composite.remove(engine.world, walls);
+  walls = [
+    Matter.Bodies.rectangle(W / 2, H + thick / 2, W + thick * 2, thick, { isStatic: true, friction: 0.6 }),
+    Matter.Bodies.rectangle(-thick / 2, H / 2, thick, H * 3, { isStatic: true }),
+    Matter.Bodies.rectangle(W + thick / 2, H / 2, thick, H * 3, { isStatic: true }),
+  ];
+  Matter.Composite.add(engine.world, walls);
+}
 
 // 球半径随等级递增
 function ballRadius(v) {
@@ -854,16 +1005,16 @@ function tileAt(r, c) {
 // ==================== LAUNCH PHYSICS（物理引擎 + 渲染循环） ====================
 function initLaunchPhysics() {
   if (engine) destroyLaunchPhysics();
-  const W = boardWrap.clientWidth;
-  const H = boardWrap.clientHeight;
   engine = Matter.Engine.create({ enableSleeping: false });   // 禁用休眠：合并消掉下方球后，上方球能立即落下
   engine.gravity.y = 1.2;
 
-  const thick = 80;
-  const ground = Matter.Bodies.rectangle(W / 2, H + thick / 2, W + thick * 2, thick, { isStatic: true, friction: 0.6 });
-  const left = Matter.Bodies.rectangle(-thick / 2, H / 2, thick, H * 3, { isStatic: true });
-  const right = Matter.Bodies.rectangle(W + thick / 2, H / 2, thick, H * 3, { isStatic: true });
-  Matter.Composite.add(engine.world, [ground, left, right]);
+  rebuildWalls();   // 静态墙单独抽出来，窗口缩放后能重建
+
+  // 危险线：之前 DANGER_LINE 只是个常量，玩家根本看不见
+  dangerEl = document.createElement('div');
+  dangerEl.className = 'danger-line';
+  dangerEl.style.top = DANGER_LINE + 'px';
+  ballLayer.appendChild(dangerEl);
 
   // 发射器（顶部箭头 + 下一发球）
   launcherEl = document.createElement('div');
@@ -886,8 +1037,11 @@ function initLaunchPhysics() {
 function destroyLaunchPhysics() {
   if (physicsRaf) cancelAnimationFrame(physicsRaf);
   physicsRaf = null;
+  physLast = 0;
   clearBalls();
+  walls = [];
   if (engine) { Matter.Engine.clear(engine); engine = null; }
+  if (dangerEl) { dangerEl.remove(); dangerEl = null; }
   if (launcherEl) { launcherEl.remove(); launcherEl = null; arrowEl = null; nextBallImg = null; }
 }
 
@@ -924,17 +1078,24 @@ function processMerges() {
     changed = true;
     if (score > bestScore) {
       bestScore = score;
-      localStorage.setItem(BEST_KEYS[mode], bestScore);
+      lsSet(BEST_KEYS[mode], bestScore);
     }
     floatTagAt(nx, ny - nb.r, '合成 ' + levelNameOf(nv));
   }
   if (changed) updateHUD();
 }
 
-function renderLoop() {
+function renderLoop(t) {
   if (!engine || mode !== 'launch') return;
+  // 用真实 dt 推进（旧代码写死 1000/60，120Hz 屏幕上物理会跑成两倍速）
+  if (!physLast) physLast = t || 0;
+  let dt = (t || 0) - physLast;
+  physLast = t || 0;
+  if (!(dt > 0)) dt = 16.7;
+  if (dt > 50) dt = 50;                 // 切后台回来别一次补一大截
+
   processMerges();
-  Matter.Engine.update(engine, 1000 / 60);
+  Matter.Engine.update(engine, dt);
   for (const b of balls) {
     const p = b.body.position;
     b.el.style.left = p.x + 'px';
@@ -943,6 +1104,7 @@ function renderLoop() {
   // 危险线计数：球持续静止在顶部危险区才判死，避免合并上弹瞬时误判
   const dangerous = balls.some(b => b.body.speed < 0.5 && (b.body.position.y - b.r) < DANGER_LINE);
   dangerFrames = dangerous ? dangerFrames + 1 : 0;
+  if (dangerEl) dangerEl.classList.toggle('hot', dangerFrames > 0);
   if (!gameOver) {
     checkGameState();
     physicsRaf = requestAnimationFrame(renderLoop);
@@ -976,16 +1138,30 @@ function fireAt(targetX, targetY) {
   const speed = Math.max(12, W * 0.045);
   Matter.Body.setVelocity(body, { x: dx / len * speed, y: dy / len * speed });
   updateNextPreview();
+  sfxLaunch();
+}
+
+// 当前瞄准角（正下方为 Math.PI/2），键盘也能调
+let aimAngle = Math.PI / 2;
+function setAim(ang) {
+  // 限制在朝下的半圆内，免得把球打到画面外
+  const min = Math.PI * 0.12, max = Math.PI * 0.88;
+  aimAngle = Math.max(min, Math.min(max, ang));
+  if (arrowEl) arrowEl.style.transform = 'rotate(' + (aimAngle * 180 / Math.PI + 90) + 'deg)';
 }
 
 // 更新瞄准箭头方向
 function aimAt(clientX, clientY) {
-  if (!arrowEl) return;
   const wrapRect = boardWrap.getBoundingClientRect();
   const sx = wrapRect.left + wrapRect.width / 2;
   const sy = wrapRect.top + 40;
-  const ang = Math.atan2(clientY - sy, clientX - sx);
-  arrowEl.style.transform = 'rotate(' + (ang * 180 / Math.PI + 90) + 'deg)';
+  setAim(Math.atan2(clientY - sy, clientX - sx));
+}
+
+// 键盘发射：按当前瞄准角打出去
+function fireByAim() {
+  const W = boardWrap.clientWidth, sx = W / 2, sy = 40;
+  fireAt(sx + Math.cos(aimAngle) * 200, sy + Math.sin(aimAngle) * 200);
 }
 
 // ==================== INPUT ====================
@@ -995,6 +1171,7 @@ const SWIPE_THRESHOLD = 10;
 let touchStart = null;
 
 boardWrap.addEventListener('pointerdown', e => {
+  ensureAudio();
   if (mode === 'launch') {
     const wrapRect = boardWrap.getBoundingClientRect();
     fireAt(e.clientX - wrapRect.left, e.clientY - wrapRect.top);
@@ -1018,15 +1195,27 @@ boardWrap.addEventListener('pointerup', e => {
 });
 
 document.addEventListener('keydown', e => {
-  if (mode !== 'classic') return;
   const k = e.key;
+  if (mode === 'launch') {
+    // 发射模式以前完全不能用键盘，现在：左右微调角度、空格发射
+    if (k === 'ArrowLeft' || k === 'a' || k === 'A') { ensureAudio(); setAim(aimAngle - 0.07); }
+    else if (k === 'ArrowRight' || k === 'd' || k === 'D') { ensureAudio(); setAim(aimAngle + 0.07); }
+    else if (k === ' ' || k === 'Spacebar') { e.preventDefault(); ensureAudio(); fireByAim(); }
+    return;
+  }
+  ensureAudio();
   if (k === 'ArrowLeft' || k === 'a' || k === 'A') move('left');
   else if (k === 'ArrowRight' || k === 'd' || k === 'D') move('right');
   else if (k === 'ArrowUp' || k === 'w' || k === 'W') move('up');
   else if (k === 'ArrowDown' || k === 's' || k === 'S') move('down');
 });
 
-window.addEventListener('resize', () => render());
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+  render();                       // 经典模式：重排方块
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(rebuildWalls, 150);   // 发射模式：按新尺寸重建边界
+});
 
 // ==================== INIT ====================
 function initThemeSelect() {
@@ -1044,6 +1233,10 @@ initThemeSelect();
 setupBoard();
 newGame();
 applyTheme();
+{
+  const b = document.getElementById('btn-sound');
+  if (b) b.textContent = muted ? '🔇 静音' : '🔊 音效';
+}
 </script>
 </body>
 </html>

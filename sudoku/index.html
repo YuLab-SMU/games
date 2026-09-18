@@ -199,6 +199,7 @@ html, body {
     <h2>完成！</h2>
     <p>难度：<span id="win-diff"></span></p>
     <p>用时：<span id="win-time"></span></p>
+    <p>本难度最快：<span id="win-best"></span></p>
     <button class="again" id="btn-again">再来一局</button>
   </div>
 </div>
@@ -211,7 +212,14 @@ html, body {
   const $ = s => document.querySelector(s);
   const shuffle = arr => { const a = arr.slice(); for (let i = a.length-1; i>0; i--){ const j = Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; };
 
-  // ---------- 数独算法 ----------
+  // ---------- 数独算法（位掩码 + MRV；比逐格扫描快两个数量级） ----------
+  // 原实现困难档生成要 1.5s（峰值 4.3s）并卡住主线程，这里用 bitmask 表示「行/列/宫已用数字」，
+  // 每步优先展开候选最少的格子（MRV），把生成压到几十毫秒。
+  const FULL_MASK = 0x3FE;   // bit1..bit9 对应数字 1..9
+  const boxOf = (r, c) => ((r / 3) | 0) * 3 + ((c / 3) | 0);
+
+  function popcount(mask) { let c = 0; while (mask) { mask &= mask - 1; c++; } return c; }
+
   function isValid(board, r, c, n) {
     for (let i = 0; i < 9; i++) {
       if (board[r][i] === n) return false;
@@ -223,39 +231,76 @@ html, body {
     return true;
   }
 
-  // 回溯求完整解（随机顺序填充）
-  function fillBoard(b) {
-    let row = -1, col = -1;
-    for (let i = 0; i < 81; i++) { const r = Math.floor(i/9), c = i%9; if (b[r][c] === 0){ row=r; col=c; break; } }
-    if (row === -1) return true;
-    for (const n of shuffle([1,2,3,4,5,6,7,8,9])) {
-      if (isValid(b, row, col, n)) {
-        b[row][col] = n;
-        if (fillBoard(b)) return true;
-        b[row][col] = 0;
-      }
+  function buildMasks(board) {
+    const rows = new Array(9).fill(0), cols = new Array(9).fill(0), boxes = new Array(9).fill(0);
+    for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++) {
+      const v = board[r][c];
+      if (!v) continue;
+      const b = 1 << v;
+      rows[r] |= b; cols[c] |= b; boxes[boxOf(r, c)] |= b;
     }
-    return false;
+    return { rows, cols, boxes };
+  }
+
+  function emptyCells(board) {
+    const cells = [];
+    for (let i = 0; i < 81; i++) { const r = (i / 9) | 0, c = i % 9; if (!board[r][c]) cells.push([r, c]); }
+    return cells;
+  }
+
+  // 在 cells[k..] 中挑候选最少的格子换到 k 位，返回它的候选掩码
+  function pickCell(m, cells, k) {
+    let best = k, bestMask = 0, bestCount = 10;
+    for (let i = k; i < cells.length; i++) {
+      const r = cells[i][0], c = cells[i][1];
+      const mask = FULL_MASK & ~(m.rows[r] | m.cols[c] | m.boxes[boxOf(r, c)]);
+      const cnt = popcount(mask);
+      if (cnt < bestCount) { bestCount = cnt; best = i; bestMask = mask; if (cnt <= 1) break; }
+    }
+    const tmp = cells[k]; cells[k] = cells[best]; cells[best] = tmp;
+    return bestMask;
+  }
+
+  // 回溯求完整解（随机顺序填充）
+  function fillBoard(board) {
+    const m = buildMasks(board);
+    const cells = emptyCells(board);
+    function rec(k) {
+      if (k === cells.length) return true;
+      const mask = pickCell(m, cells, k);
+      if (mask === 0) return false;
+      const r = cells[k][0], c = cells[k][1], bi = boxOf(r, c);
+      for (const n of shuffle([1,2,3,4,5,6,7,8,9])) {
+        const b = 1 << n;
+        if (!(mask & b)) continue;
+        board[r][c] = n; m.rows[r] |= b; m.cols[c] |= b; m.boxes[bi] |= b;
+        if (rec(k + 1)) return true;
+        board[r][c] = 0; m.rows[r] &= ~b; m.cols[c] &= ~b; m.boxes[bi] &= ~b;
+      }
+      return false;
+    }
+    return rec(0);
   }
 
   // 统计解数量（最多 limit 个）
   function countSolutions(board, limit = 2) {
-    const b = board.map(r => r.slice());
+    const m = buildMasks(board);
+    const cells = emptyCells(board);
     let count = 0;
-    function solve() {
-      let row = -1, col = -1;
-      for (let i = 0; i < 81; i++) { const r = Math.floor(i/9), c = i%9; if (b[r][c] === 0){ row=r; col=c; break; } }
-      if (row === -1) { count++; return; }
-      for (let n = 1; n <= 9; n++) {
-        if (isValid(b, row, col, n)) {
-          b[row][col] = n;
-          solve();
-          b[row][col] = 0;
-          if (count >= limit) return;
-        }
+    function rec(k) {
+      if (k === cells.length) { count++; return; }
+      let mask = pickCell(m, cells, k);
+      if (mask === 0) return;
+      const r = cells[k][0], c = cells[k][1], bi = boxOf(r, c);
+      while (mask) {
+        const b = mask & -mask; mask ^= b;
+        m.rows[r] |= b; m.cols[c] |= b; m.boxes[bi] |= b;
+        rec(k + 1);
+        m.rows[r] &= ~b; m.cols[c] &= ~b; m.boxes[bi] &= ~b;
+        if (count >= limit) return;
       }
     }
-    solve();
+    rec(0);
     return count;
   }
 
@@ -286,6 +331,43 @@ html, body {
   let timerSec = 0, timerId = null;
   let undoStack = [];
   let cells = [];                       // DOM cell 数组
+
+  // ---------- 存档 / 最佳成绩 ----------
+  const SAVE_KEY = 'sudoku-save-v1';
+  const BEST_KEY = 'sudoku-best-v1';
+
+  function saveGame() {
+    if (!board) return;
+    try {
+      localStorage.setItem(SAVE_KEY, JSON.stringify({
+        diff: difficulty, board, solution, given, notes, errs, timerSec,
+        undo: undoStack.slice(-40),
+      }));
+    } catch (e) { /* 隐私模式下 localStorage 不可用，静默降级 */ }
+  }
+  function clearSave() { try { localStorage.removeItem(SAVE_KEY); } catch (e) {} }
+  function loadBest() { try { return JSON.parse(localStorage.getItem(BEST_KEY)) || {}; } catch (e) { return {}; } }
+  function saveBest(diff, sec) {
+    const b = loadBest();
+    if (!b[diff] || sec < b[diff]) {
+      b[diff] = sec;
+      try { localStorage.setItem(BEST_KEY, JSON.stringify(b)); } catch (e) {}
+    }
+    return b[diff];
+  }
+  function resumeIfAny() {
+    try {
+      const s = JSON.parse(localStorage.getItem(SAVE_KEY) || 'null');
+      if (!s || !s.board || !s.solution || !HOLES[s.diff]) return false;
+      difficulty = s.diff; board = s.board; solution = s.solution; given = s.given;
+      notes = s.notes; errs = s.errs || 0;
+      undoStack = Array.isArray(s.undo) ? s.undo : [];
+      document.querySelectorAll('.diff-tab').forEach(t => t.classList.toggle('active', t.dataset.diff === difficulty));
+      startTimerAt(s.timerSec || 0);
+      render();
+      return true;
+    } catch (e) { return false; }
+  }
 
   // ---------- DOM 构建 ----------
   const boardEl = $('#board');
@@ -330,18 +412,28 @@ html, body {
     selected = null; errs = 0; undoStack = [];
     resetTimer();
     render();
+    saveGame();
   }
 
-  function resetTimer() {
+  function resetTimer() { startTimerAt(0); }
+
+  function startTimerAt(sec) {
     clearInterval(timerId);
-    timerSec = 0;
-    $('#timer').textContent = '00:00';
+    timerSec = sec || 0;
+    $('#timer').textContent = fmt(timerSec);
     timerId = setInterval(() => { timerSec++; $('#timer').textContent = fmt(timerSec); }, 1000);
   }
+
+  // 切到后台就停表（否则挂机也算进用时）
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { clearInterval(timerId); timerId = null; return; }
+    if (board && !$('#overlay').classList.contains('show') && !timerId) startTimerAt(timerSec);
+  });
+
   const fmt = s => String(Math.floor(s/60)).padStart(2,'0') + ':' + String(s%60).padStart(2,'0');
 
   function snapshot() {
-    undoStack.push({ board: board.map(r=>r.slice()), notes: notes.map(r=>r.slice()) });
+    undoStack.push({ board: board.map(r=>r.slice()), notes: notes.map(r=>r.slice()), errs });
     if (undoStack.length > 200) undoStack.shift();
   }
 
@@ -365,8 +457,19 @@ html, body {
     snapshot();
     board[r][c] = n;
     notes[r][c] = 0;
+    // 落子后自动擦掉同行/同列/同宫里这个数的候选标记（省得手动清）
+    const bit = ~(1 << (n - 1));
+    for (let i = 0; i < 9; i++) {
+      if (i !== c) notes[r][i] &= bit;
+      if (i !== r) notes[i][c] &= bit;
+    }
+    const br = Math.floor(r / 3) * 3, bc = Math.floor(c / 3) * 3;
+    for (let i = br; i < br + 3; i++) for (let j = bc; j < bc + 3; j++) {
+      if (i !== r || j !== c) notes[i][j] &= bit;
+    }
     if (n !== solution[r][c]) errs++;
     render();
+    saveGame();
     checkWin();
   }
 
@@ -378,13 +481,16 @@ html, body {
     snapshot();
     board[r][c] = 0; notes[r][c] = 0;
     render();
+    saveGame();
   }
 
   function undo() {
     const last = undoStack.pop();
     if (!last) return;
     board = last.board; notes = last.notes;
+    if (last.errs !== undefined) errs = last.errs;   // 撤销要连错误数一起回滚
     render();
+    saveGame();
   }
 
   function hint() {
@@ -402,15 +508,19 @@ html, body {
     notes[target.r][target.c] = 0;
     selected = target;
     render();
+    saveGame();
     checkWin();
   }
 
   function checkWin() {
     for (let r = 0; r < 9; r++) for (let c = 0; c < 9; c++)
       if (board[r][c] !== solution[r][c]) return;
-    clearInterval(timerId);
+    clearInterval(timerId); timerId = null;
+    const best = saveBest(difficulty, timerSec);
+    clearSave();
     $('#win-diff').textContent = {easy:'简单',medium:'中等',hard:'困难'}[difficulty];
     $('#win-time').textContent = fmt(timerSec);
+    $('#win-best').textContent = fmt(best) + (best === timerSec ? '（新纪录！）' : '');
     $('#overlay').classList.add('show');
   }
 
@@ -527,8 +637,8 @@ html, body {
     }
   });
 
-  // 启动
-  startGame('easy');
+  // 启动：有没下完的局就接着下，否则开一局简单
+  if (!resumeIfAny()) startGame('easy');
 })();
 </script>
 </body>

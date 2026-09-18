@@ -738,9 +738,16 @@ body { padding: 20px; }
   .pet-card img { width: 76px; height: 76px; }
   .collection-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* 返回游戏中心（各游戏共用，深浅背景都能看清） */
+.back-home{display:inline-block;margin:12px 0 0 12px;padding:6px 14px;border-radius:999px;
+  font-size:.8rem;font-weight:700;text-decoration:none;color:#fff;
+  background:rgba(20,18,40,.72);border:1px solid rgba(255,255,255,.2);backdrop-filter:blur(6px);}
+.back-home:hover{background:rgba(20,18,40,.9)}
 </style>
 </head>
 <body>
+<a class="back-home" href="../index.html">← 返回游戏中心</a>
 <div class="app">
   <section class="hero">
     <div class="panel hero-main">
@@ -910,7 +917,8 @@ body { padding: 20px; }
 </div>
 
 <script src="hanzi-bank-2000.js"></script>
-<script src="https://unpkg.com/three@0.169.0/build/three.min.js"></script>
+<!-- three.js 本地副本（r160 UMD）。r160 之后官方移除了 build/three.min.js，unpkg 上是 404，别再改回 CDN。 -->
+<script src="../lib/three.min.js"></script>
 <script>
 (() => {
   'use strict';
@@ -1428,7 +1436,12 @@ body { padding: 20px; }
     const modeKinds = ['pinyin'];
     if (target.meaning) modeKinds.push('meaning');
     if (target.word && target.word !== target.char) modeKinds.push('word');
-    const kind = modeKinds[session.round % modeKinds.length];
+    // 随机题型（同一轮内不重复上一题的题型，避免可预测的"拼音→意思→组词"循环）
+    const kindChoices = modeKinds.length > 1 && session.lastKind
+      ? modeKinds.filter((k) => k !== session.lastKind)
+      : modeKinds;
+    const kind = kindChoices[Math.floor(Math.random() * kindChoices.length)];
+    session.lastKind = kind;
 
     let prompt = '';
     let helper = '';
@@ -1516,11 +1529,29 @@ body { padding: 20px; }
     osc.stop(now + 0.14);
   }
 
+  // 优先挑一个中文声音：只设 lang 时，部分设备会用英文嗓音念汉字甚至不出声
+  let cachedZhVoice = null;
+  function pickZhVoice() {
+    if (cachedZhVoice) return cachedZhVoice;
+    if (!window.speechSynthesis) return null;
+    const voices = speechSynthesis.getVoices() || [];
+    cachedZhVoice = voices.find((v) => /^zh[_-]?CN/i.test(v.lang)) ||
+      voices.find((v) => /^zh[_-]?(HK|TW)/i.test(v.lang)) ||
+      voices.find((v) => /^zh/i.test(v.lang)) || null;
+    return cachedZhVoice;
+  }
+  if (window.speechSynthesis) {
+    speechSynthesis.getVoices();
+    speechSynthesis.addEventListener?.('voiceschanged', () => { cachedZhVoice = null; pickZhVoice(); });
+  }
+
   function speakText(text, focusChar) {
     if (!text || !window.speechSynthesis) return;
     highlightSpeechTarget(focusChar);
     const utter = new SpeechSynthesisUtterance(text);
     utter.lang = 'zh-CN';
+    const voice = pickZhVoice();
+    if (voice) utter.voice = voice;
     utter.rate = 0.82;
     utter.onend = clearSpeechHighlight;
     utter.onerror = clearSpeechHighlight;
@@ -2054,7 +2085,8 @@ body { padding: 20px; }
       round: 0,
       combo: 0,
       current: null,
-      locked: false
+      locked: false,
+      lastKind: null      // 上一题题型，用于避免连续出同一种
     };
   }
 
@@ -2062,7 +2094,8 @@ body { padding: 20px; }
   state.settings.level = currentLevel();
   let session = makeSession();
 
-  initPetStage();
+  // 3D 舞台只是锦上添花：没有 WebGL / three.js 没加载成功时，绝不能把后面的渲染一起带崩
+  try { initPetStage(); } catch (e) { console.warn('3D 宠物舞台初始化失败，已回退到静态图', e); }
   renderThemeSelect();
   renderStats();
   renderQuestion();
